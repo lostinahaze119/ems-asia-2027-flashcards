@@ -375,9 +375,7 @@
             </div>
             <button class="audio-btn" id="playMinBtn" aria-label="播放極簡版語音">🔊</button>
           </div>
-          <div class="tier-actions">
-            <button class="practice-trigger ${state.speechOpen && state.practiceTier === "minimal" ? "active" : ""}" id="pracMinBtn">🎙️ 跟讀評分</button>
-          </div>
+          ${IS_MOBILE ? "" : `<div class="tier-actions"><button class="practice-trigger ${state.speechOpen && state.practiceTier === "minimal" ? "active" : ""}" id="pracMinBtn">🎙️ 跟讀評分</button></div>`}
         </div>
 
         <div class="tier-box tier-native">
@@ -388,9 +386,7 @@
             </div>
             <button class="audio-btn" id="playNatBtn" aria-label="播放道地版語音">🔊</button>
           </div>
-          <div class="tier-actions">
-            <button class="practice-trigger ${state.speechOpen && state.practiceTier === "native" ? "active" : ""}" id="pracNatBtn">🎙️ 跟讀評分</button>
-          </div>
+          ${IS_MOBILE ? "" : `<div class="tier-actions"><button class="practice-trigger ${state.speechOpen && state.practiceTier === "native" ? "active" : ""}" id="pracNatBtn">🎙️ 跟讀評分</button></div>`}
         </div>
 
         <div class="tip-strip">💡 ${card.tip}</div>
@@ -401,8 +397,10 @@
       const playNatBtn = document.getElementById("playNatBtn");
       playMinBtn.onclick = (e) => { e.stopPropagation(); playCardAudio("minimal", playMinBtn); };
       playNatBtn.onclick = (e) => { e.stopPropagation(); playCardAudio("native", playNatBtn); };
-      document.getElementById("pracMinBtn").onclick = (e) => { e.stopPropagation(); openSpeechPanel("minimal"); };
-      document.getElementById("pracNatBtn").onclick = (e) => { e.stopPropagation(); openSpeechPanel("native"); };
+      const pracMinBtn = document.getElementById("pracMinBtn");
+      const pracNatBtn = document.getElementById("pracNatBtn");
+      if (pracMinBtn) pracMinBtn.onclick = (e) => { e.stopPropagation(); openSpeechPanel("minimal"); };
+      if (pracNatBtn) pracNatBtn.onclick = (e) => { e.stopPropagation(); openSpeechPanel("native"); };
     }
 
     updateSpeechPreview();
@@ -481,6 +479,7 @@
   let sharedRecognition = null;
   const IS_IOS = /iP(hone|ad|od)/i.test(navigator.userAgent || "") ||
     (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const IS_MOBILE = IS_IOS || /Android|webOS|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent || "");
 
   function teardownRecognition(abortIt) {
     if (!recognition) return;
