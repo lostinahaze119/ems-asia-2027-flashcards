@@ -486,6 +486,9 @@
     updateSpeechPreview();
   }
 
+  let fastLastHeard = "";
+  let fastGotFinal = false;
+
   function finishFastSpeechGracefully() {
     if (!recognition) {
       stopAnyRecording();
@@ -493,12 +496,35 @@
     }
     recognitionUserStopped = true;
     micBtn.textContent = "⏳ 正在結算分數...";
+    const activeRec = recognition;
     try {
-      // Call stop() (NOT abort()) so mobile browsers finalize and return the transcript!
-      recognition.stop();
+      activeRec.stop();
     } catch (_) {
       stopAnyRecording();
+      return;
     }
+    // Safety net: if mobile browser never fires onend after stop(), finalize within 1.5s
+    setTimeout(() => {
+      if (recognition === activeRec) {
+        teardownRecognition(true);
+        state.isRecording = false;
+        micBtn.classList.remove("recording");
+        updateSpeechPreview();
+        if (!fastGotFinal) {
+          if (fastLastHeard) {
+            fastGotFinal = true;
+            renderFastDiff(getTargetSentence(), fastLastHeard);
+          } else {
+            evalResult.classList.add("visible");
+            evalResult.innerHTML = `
+              🤫 <strong>手機內建語音辨識沒有收到英文文字</strong><br />
+              （iPhone/部分手機瀏覽器若未開啟聽寫功能常會收不到字）。<br />
+              👉 建議直接點上方切換 <strong>「🤖 AI 考官精評」</strong>，直接錄音由 Gemini 聽最準！
+            `;
+          }
+        }
+      }
+    }, 1500);
   }
 
   function startFastSpeechCheck() {
@@ -512,6 +538,8 @@
     stopAudio();
     teardownRecognition(true);
     recognitionUserStopped = false;
+    fastLastHeard = "";
+    fastGotFinal = false;
 
     const rec = new SpeechRec();
     recognition = rec;
@@ -519,9 +547,6 @@
     rec.continuous = false;
     rec.interimResults = true;
     rec.maxAlternatives = 1;
-
-    let gotFinalResult = false;
-    let lastHeardText = "";
 
     rec.onresult = (event) => {
       if (rec !== recognition) return;
@@ -533,10 +558,10 @@
       }
       transcript = transcript.trim();
       if (transcript) {
-        lastHeardText = transcript;
+        fastLastHeard = transcript;
         evalResult.classList.add("visible");
         if (isFinal) {
-          gotFinalResult = true;
+          fastGotFinal = true;
           renderFastDiff(getTargetSentence(), transcript);
         } else {
           evalResult.innerHTML = `🎙️ 即時聽寫中：<em>"${transcript}"</em>`;
@@ -547,9 +572,9 @@
     rec.onerror = (event) => {
       if (rec !== recognition) return;
       const err = event.error || "";
-      if (gotFinalResult) return;
+      if (fastGotFinal) return;
       if (err === "aborted" && recognitionUserStopped) return;
-      if (err === "no-speech" && lastHeardText) return;
+      if (err === "no-speech" && fastLastHeard) return;
 
       let msg = `⚠️ 辨識中斷（${err}），請再點一次試試看。`;
       if (err === "not-allowed" || err === "service-not-allowed") {
@@ -572,14 +597,16 @@
       micBtn.classList.remove("recording");
       updateSpeechPreview();
 
-      // Guarantee grading on mobile when user taps stop after speaking
-      if (!gotFinalResult) {
-        if (lastHeardText) {
-          gotFinalResult = true;
-          renderFastDiff(getTargetSentence(), lastHeardText);
-        } else if (!evalResult.classList.contains("visible")) {
+      if (!fastGotFinal) {
+        if (fastLastHeard) {
+          fastGotFinal = true;
+          renderFastDiff(getTargetSentence(), fastLastHeard);
+        } else {
           evalResult.classList.add("visible");
-          evalResult.innerHTML = "🤫 沒有收到英文聲音，請靠近手機麥克風、唸完再點停止試試看！";
+          evalResult.innerHTML = `
+            🤫 <strong>沒有收到英文聲音</strong><br />
+            請確認手機有開麥克風並靠近講話，或改用上方 <strong>「🤖 AI 考官精評」</strong>（所有手機都穩）！
+          `;
         }
       }
     };
