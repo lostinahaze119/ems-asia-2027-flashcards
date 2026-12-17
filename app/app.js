@@ -261,8 +261,12 @@
 
   function stopAudio() {
     if (currentAudio) {
-      currentAudio.pause();
-      currentAudio.currentTime = 0;
+      try {
+        currentAudio.pause();
+        currentAudio.currentTime = 0;
+        currentAudio.removeAttribute("src");
+        currentAudio.load();
+      } catch (_) {}
       currentAudio = null;
     }
     document.querySelectorAll(".audio-btn.playing").forEach((b) => b.classList.remove("playing"));
@@ -422,9 +426,24 @@
   }
 
   // --- Speech Practice ---
+  function setSpeechMode(mode) {
+    stopAnyRecording();
+    state.speechMode = mode;
+    document.querySelectorAll(".mode-tab").forEach((t) => {
+      t.classList.toggle("active", t.dataset.mode === mode);
+    });
+    evalResult.classList.remove("visible");
+    updateSpeechPreview();
+  }
+
   function openSpeechPanel(tier) {
     state.practiceTier = tier;
     state.speechOpen = true;
+    // On iOS Safari, webkitSpeechRecognition is notoriously unreliable after 1st use;
+    // default to MediaRecorder + Gemini AI Examiner which works reliably every time on iPhone!
+    if (IS_IOS && state.speechMode === "fast") {
+      setSpeechMode("ai");
+    }
     speechPanel.classList.add("open");
     evalResult.classList.remove("visible");
     evalResult.innerHTML = "";
@@ -986,14 +1005,7 @@
   });
 
   document.querySelectorAll(".mode-tab").forEach((tab) => {
-    tab.onclick = () => {
-      stopAnyRecording();
-      document.querySelectorAll(".mode-tab").forEach((t) => t.classList.remove("active"));
-      tab.classList.add("active");
-      state.speechMode = tab.dataset.mode;
-      evalResult.classList.remove("visible");
-      updateSpeechPreview();
-    };
+    tab.onclick = () => setSpeechMode(tab.dataset.mode);
   });
 
   micBtn.onclick = () => {
