@@ -459,7 +459,6 @@
   }
 
   let recognitionUserStopped = false;
-  let cachedMicStream = null;
 
   function teardownRecognition(abortIt) {
     if (!recognition) return;
@@ -661,14 +660,6 @@
     if (card) recordPractice(card, state.practiceTier, "fast", score, `聽到：${spoken}`);
   }
 
-  async function getMicStream() {
-    if (cachedMicStream && cachedMicStream.active && cachedMicStream.getAudioTracks().some((t) => t.readyState === "live")) {
-      return cachedMicStream;
-    }
-    cachedMicStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    return cachedMicStream;
-  }
-
   async function startAiRecording() {
     const localKey = (localStorage.getItem(STORAGE_APIKEY) || "").trim();
     if (!GAS_URL && !localKey) {
@@ -682,28 +673,61 @@
     }
 
     stopAudio();
+    teardownRecognition(true);
+    if (recordTimer) { clearInterval(recordTimer); recordTimer = null; }
+
+    let stream = null;
     try {
-      const stream = await getMicStream();
-      const mimeType = MediaRecorder.isTypeSupported("audio/webm")
-        ? "audio/webm"
-        : MediaRecorder.isTypeSupported("audio/mp4")
-        ? "audio/mp4"
+      // Request a fresh mic stream every recording so iOS Safari / Android Chrome never get a muted/dead 2nd track
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const preferredMimes = ["audio/mp4", "audio/webm;codecs=opus", "audio/webm", "audio/ogg"];
+      const mimeType = (typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported)
+        ? (preferredMimes.find((m) => MediaRecorder.isTypeSupported(m)) || "")
         : "";
+
       audioChunks = [];
-      mediaRecorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
-      mediaRecorder.ondataavailable = (e) => { if (e.data && e.data.size > 0) audioChunks.push(e.data); };
-      mediaRecorder.onstop = async () => {
-        const rawMime = (mediaRecorder.mimeType || "audio/webm").split(";")[0];
-        const blob = new Blob(audioChunks, { type: rawMime });
-        if (blob.size < 400) {
-          evalResult.classList.add("visible");
-          evalResult.innerHTML = "🤫 錄音太短或沒有收到聲音，請按住說完完整句子再停止！";
-          return;
-        }
-        await evaluateWithGemini(blob, rawMime, localKey);
+      const rec = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      mediaRecorder = rec;
+
+      rec.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) audioChunks.push(e.data);
       };
 
-      mediaRecorder.start(250);
+      rec.onerror = (e) => {
+        if (stream) stream.getTracks().forEach((t) => t.stop());
+        mediaRecorder = null;
+        state.isRecording = false;
+        micBtn.classList.remove("recording");
+        micBtn.disabled = false;
+        updateSpeechPreview();
+        evalResult.classList.add("visible");
+        evalResult.innerHTML = `⚠️ 錄音發生錯誤：${(e && e.error && e.error.message) || "請再點一次重試"}`;
+      };
+
+      rec.onstop = async () => {
+        if (stream) stream.getTracks().forEach((t) => t.stop());
+        if (recordTimer) { clearInterval(recordTimer); recordTimer = null; }
+        mediaRecorder = null;
+        state.isRecording = false;
+        micBtn.classList.remove("recording");
+
+        const rawMime = (rec.mimeType || mimeType || "audio/webm").split(";")[0];
+        const blob = new Blob(audioChunks, { type: rawMime });
+        if (blob.size < 300) {
+          micBtn.disabled = false;
+          updateSpeechPreview();
+          evalResult.classList.add("visible");
+          evalResult.innerHTML = "🤫 錄音太短或沒有收到聲音，請說完完整句子再點停止！";
+          return;
+        }
+        micBtn.disabled = true;
+        micBtn.textContent = "⏳ AI 考官評分中...";
+        await evaluateWithGemini(blob, rawMime, localKey);
+        micBtn.disabled = false;
+        updateSpeechPreview();
+      };
+
+      rec.start(250);
       state.isRecording = true;
       recordSeconds = 0;
       micBtn.classList.add("recording");
@@ -716,9 +740,14 @@
         if (recordSeconds >= 12) stopAnyRecording();
       }, 1000);
     } catch (err) {
-      cachedMicStream = null;
+      if (stream) stream.getTracks().forEach((t) => t.stop());
+      mediaRecorder = null;
+      state.isRecording = false;
+      micBtn.classList.remove("recording");
+      micBtn.disabled = false;
+      updateSpeechPreview();
       evalResult.classList.add("visible");
-      evalResult.innerHTML = `⚠️ 麥克風啟動失敗：${err.message}`;
+      evalResult.innerHTML = `⚠️ 麥克風啟動失敗（${err.name || "Error"}）：${err.message}`;
     }
   }
 
