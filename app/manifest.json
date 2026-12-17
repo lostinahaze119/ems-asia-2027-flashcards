@@ -1,0 +1,10 @@
+{
+  "name": "EMS Asia 2027 創傷初評字卡",
+  "short_name": "EMS字卡",
+  "description": "台灣 EMT-P / NP / EP 備戰 EMS Asia 2027 首爾賽：XABCDE 創傷初評英文口說字卡（極簡＋道地雙軌＋真人語音＋AI口說評分）",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#F8FAFC",
+  "theme_color": "#0F172A",
+  "orientation": "portrait"
+}

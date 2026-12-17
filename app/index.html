@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#0F172A" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <title>EMS Asia 2027 — 創傷初評 XABCDE 英文口說字卡</title>
+  <link rel="manifest" href="manifest.json" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- First-Time Device Login Overlay (Remembered Permanently on Device) -->
+  <div class="login-overlay" id="loginOverlay" role="dialog" aria-modal="true" aria-labelledby="loginTitle">
+    <div class="login-box">
+      <div class="login-logo">✚</div>
+      <h2 id="loginTitle">EMS Asia 2027 備賽登入</h2>
+      <p class="login-sub" id="loginSub">輸入您的名字即可開始跟讀練習；同一支手機/電腦只需登入一次，之後開啟會自動進入。</p>
+
+      <label class="field-label" for="loginNameInput">您的名字 / 暱稱</label>
+      <input class="text-input" id="loginNameInput" type="text" placeholder="例如：為理、NP學姊、陳醫師" maxlength="20" autocomplete="name" />
+
+      <label class="field-label">團隊角色</label>
+      <div class="role-grid" id="roleGrid">
+        <button type="button" class="role-opt active" data-role="EMT-P">🚑 EMT-P (TP)</button>
+        <button type="button" class="role-opt" data-role="NP">🩺 NP 專科護理師</button>
+        <button type="button" class="role-opt" data-role="急診醫師">👨‍⚕️ 急診醫師</button>
+        <button type="button" class="role-opt" data-role="隊員">⭐ 其他隊員</button>
+      </div>
+
+      <div id="passcodeWrap">
+        <label class="field-label" for="loginPassInput">團隊通關碼</label>
+        <input class="text-input" id="loginPassInput" type="password" placeholder="預設 ems2027" autocomplete="off" />
+      </div>
+
+      <button class="login-submit" id="loginSubmitBtn">開始練習（本機長期記住）</button>
+      <div class="login-error" id="loginError"></div>
+      <p class="login-note">🔒 登入狀態會儲存在本機瀏覽器，日後隨時可從右上角切換名字</p>
+    </div>
+  </div>
+
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">✚</div>
+        <div class="brand-text">
+          <h1>EMS Asia 2027</h1>
+          <p id="headerSub">創傷初評 XABCDE · 女聲 Kore</p>
+        </div>
+      </div>
+      <div class="topbar-controls">
+        <button class="user-pill" id="userPill" title="點擊切換使用者或設定">👤 未登入</button>
+        <div class="speed-toggle" role="group" aria-label="語速切換">
+          <button class="speed-btn" data-rate="0.85">0.85x</button>
+          <button class="speed-btn active" data-rate="1.0">1.0x</button>
+        </div>
+        <button class="icon-btn" id="settingsBtn" title="設定">⚙️</button>
+      </div>
+    </header>
+
+    <!-- Main 2-Tab Navigation -->
+    <div class="main-tabs" role="tablist">
+      <button class="main-tab active" data-view="study">🃏 字卡練習</button>
+      <button class="main-tab" data-view="dashboard">🏆 團隊進度</button>
+    </div>
+
+    <!-- VIEW 1: STUDY FLASHCARDS -->
+    <div class="view-section active" id="viewStudy">
+      <nav class="filter-bar" id="categoryBar" aria-label="XABCDE 分類篩選"></nav>
+
+      <div class="sub-tools">
+        <span id="masteredStats">01 / 33 · 已熟記 0 張</span>
+        <div class="sub-tool-btns">
+          <button class="mini-pill" id="unmasteredBtn">只練未熟記</button>
+          <button class="mini-pill" id="shuffleBtn">🔀 隨機</button>
+        </div>
+      </div>
+
+      <main class="card-stage">
+        <section class="flashcard front-mode" id="flashcard" aria-live="polite"></section>
+
+        <!-- Dual-Mode Speech Practice Panel -->
+        <section class="speech-panel" id="speechPanel">
+          <div class="speech-header">
+            <div class="mode-tabs" role="tablist">
+              <button class="mode-tab active" data-mode="fast">⚡ 即時比對 (免費)</button>
+              <button class="mode-tab" data-mode="ai">🤖 AI 考官精評</button>
+            </div>
+            <button class="close-speech" id="closeSpeechBtn" title="收合">✕</button>
+          </div>
+          <div class="target-preview" id="targetPreview"></div>
+          <button class="mic-btn" id="micBtn">🎙️ 點擊開始跟讀</button>
+          <div class="eval-result" id="evalResult"></div>
+        </section>
+      </main>
+
+      <footer class="bottom-bar">
+        <button class="nav-btn" id="prevBtn">‹ 上一張</button>
+        <button class="nav-btn primary" id="flipBtn">翻面看解答</button>
+        <button class="nav-btn mastered" id="masterBtn">標記熟記</button>
+        <button class="nav-btn" id="nextBtn">下一張 ›</button>
+      </footer>
+      <p class="kbd-hint">電腦快捷鍵：空白鍵 翻面 ｜ ← / → 換張 ｜ 1 極簡音檔 ｜ 2 道地音檔 ｜ M 熟記</p>
+    </div>
+
+    <!-- VIEW 2: TEAM DASHBOARD & LEADERBOARD -->
+    <div class="view-section" id="viewDashboard">
+      <div id="syncBannerSlot"></div>
+
+      <div class="dash-card">
+        <div class="dash-head">
+          <h2>🏆 隊員跟讀進度比較</h2>
+          <button class="refresh-btn" id="refreshDashBtn">↻ 重新整理</button>
+        </div>
+        <div id="memberLeaderboard">載入中...</div>
+      </div>
+
+      <div class="dash-card">
+        <div class="dash-head">
+          <h2>🔥 全隊弱點句 Top 5（點擊直接練）</h2>
+        </div>
+        <div id="weakCardsList">尚無足夠跟讀紀錄</div>
+      </div>
+
+      <div class="dash-card">
+        <div class="dash-head">
+          <h2>📝 最新跟讀紀錄</h2>
+        </div>
+        <div id="recentLogsList">尚無跟讀紀錄</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div class="modal-backdrop" id="settingsModal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal">
+      <h2 id="modalTitle">⚙️ 個人與 AI 考官設定</h2>
+      <p id="settingsUserInfo"></p>
+      <label class="field-label" for="apiKeyInput">個人備用 Gemini API Key（若已串接團隊 GAS 則免填）</label>
+      <input class="text-input" type="password" id="apiKeyInput" placeholder="選填：僅在未連接團隊 GAS 時需要" autocomplete="off" style="font-family: monospace; font-size: 13px;" />
+      <div class="modal-actions">
+        <button class="btn-danger" id="switchUserBtn">切換隊員</button>
+        <button class="btn-sec" id="resetProgressBtn">重置本機熟記</button>
+        <button class="btn-sec" id="closeModalBtn">關閉</button>
+        <button class="btn-pri" id="saveKeyBtn">儲存</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="config.js"></script>
+  <script src="cards.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
