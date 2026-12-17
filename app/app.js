@@ -458,17 +458,34 @@
     }
   }
 
+  let recognitionUserStopped = false;
+
+  function teardownRecognition(abortIt) {
+    if (!recognition) return;
+    const old = recognition;
+    recognition = null;
+    old.onresult = null;
+    old.onerror = null;
+    old.onend = null;
+    try {
+      if (abortIt) old.abort();
+      else old.stop();
+    } catch (_) {}
+  }
+
   function stopAnyRecording() {
+    recognitionUserStopped = true;
     state.isRecording = false;
     micBtn.classList.remove("recording");
     if (recordTimer) { clearInterval(recordTimer); recordTimer = null; }
-    if (recognition) { try { recognition.stop(); } catch (_) {} recognition = null; }
+    teardownRecognition(true);
     if (mediaRecorder && mediaRecorder.state === "recording") {
       try { mediaRecorder.stop(); } catch (_) {}
     }
+    updateSpeechPreview();
   }
 
-  function startFastSpeechCheck() {
+  function startFastSpeechCheck(isRetry) {
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRec) {
       evalResult.classList.add("visible");
@@ -477,30 +494,79 @@
     }
 
     stopAudio();
-    recognition = new SpeechRec();
-    recognition.lang = "en-US";
-    recognition.interimResults = false;
-    recognition.maxAlternatives = 1;
+    teardownRecognition(true);
+    recognitionUserStopped = false;
 
     state.isRecording = true;
     micBtn.classList.add("recording");
     micBtn.textContent = "🔴 聆聽中... 請直接唸出英文（點擊停止）";
-    evalResult.classList.remove("visible");
+    if (!isRetry) evalResult.classList.remove("visible");
 
-    recognition.onresult = (event) => {
-      const spoken = event.results[0][0].transcript || "";
-      renderFastDiff(getTargetSentence(), spoken);
-    };
-    recognition.onerror = (event) => {
-      evalResult.classList.add("visible");
-      evalResult.innerHTML = `⚠️ 辨識中斷（${event.error}）。請確認已允許麥克風權限並再試一次。`;
-    };
-    recognition.onend = () => {
-      state.isRecording = false;
-      micBtn.classList.remove("recording");
-      updateSpeechPreview();
-    };
-    recognition.start();
+    // Small 180ms delay lets mobile/browser audio session release cleanly after WAV playback or prior run
+    setTimeout(() => {
+      if (recognitionUserStopped) return;
+      const rec = new SpeechRec();
+      recognition = rec;
+      rec.lang = "en-US";
+      rec.continuous = false;
+      rec.interimResults = false;
+      rec.maxAlternatives = 1;
+
+      let gotResult = false;
+      const startedAt = Date.now();
+
+      rec.onresult = (event) => {
+        gotResult = true;
+        const spoken = event.results[0][0].transcript || "";
+        renderFastDiff(getTargetSentence(), spoken);
+      };
+
+      rec.onerror = (event) => {
+        if (rec !== recognition) return;
+        const err = event.error || "";
+        // Ignore aborted if user clicked stop or we already got a valid transcript
+        if (err === "aborted" && (recognitionUserStopped || gotResult)) return;
+
+        // Auto-retry once silently if browser aborted immediately during audio-session handoff
+        if (err === "aborted" && !isRetry && Date.now() - startedAt < 1200) {
+          teardownRecognition(true);
+          setTimeout(() => startFastSpeechCheck(true), 260);
+          return;
+        }
+
+        let msg = `⚠️ 辨識中斷（${err}），請再點一次試試看。`;
+        if (err === "not-allowed" || err === "service-not-allowed") {
+          msg = "⚠️ 麥克風權限被拒絕，請至瀏覽器網址列允許麥克風權限後再試。";
+        } else if (err === "no-speech") {
+          msg = "🤫 剛才沒有偵測到聲音，請靠近麥克風再唸一次！";
+        } else if (err === "network") {
+          msg = "📡 瀏覽器語音辨識連線不穩，請確認網路或改用「🤖 AI 考官精評」。";
+        } else if (err === "aborted") {
+          msg = "🔄 麥克風剛切換完畢，請再點一次按鈕開始跟讀即可！";
+        }
+        evalResult.classList.add("visible");
+        evalResult.innerHTML = msg;
+      };
+
+      rec.onend = () => {
+        if (rec !== recognition) return;
+        recognition = null;
+        state.isRecording = false;
+        micBtn.classList.remove("recording");
+        updateSpeechPreview();
+      };
+
+      try {
+        rec.start();
+      } catch (e) {
+        recognition = null;
+        state.isRecording = false;
+        micBtn.classList.remove("recording");
+        updateSpeechPreview();
+        evalResult.classList.add("visible");
+        evalResult.innerHTML = "🔄 語音引擎剛結束上一輪，請再點一次即可開始！";
+      }
+    }, 180);
   }
 
   function normalizeWords(str) {
