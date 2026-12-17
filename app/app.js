@@ -486,6 +486,21 @@
     updateSpeechPreview();
   }
 
+  function finishFastSpeechGracefully() {
+    if (!recognition) {
+      stopAnyRecording();
+      return;
+    }
+    recognitionUserStopped = true;
+    micBtn.textContent = "⏳ 正在結算分數...";
+    try {
+      // Call stop() (NOT abort()) so mobile browsers finalize and return the transcript!
+      recognition.stop();
+    } catch (_) {
+      stopAnyRecording();
+    }
+  }
+
   function startFastSpeechCheck() {
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRec) {
@@ -502,21 +517,39 @@
     recognition = rec;
     rec.lang = "en-US";
     rec.continuous = false;
-    rec.interimResults = false;
+    rec.interimResults = true;
     rec.maxAlternatives = 1;
 
-    let gotResult = false;
+    let gotFinalResult = false;
+    let lastHeardText = "";
 
     rec.onresult = (event) => {
-      gotResult = true;
-      const spoken = event.results[0][0].transcript || "";
-      renderFastDiff(getTargetSentence(), spoken);
+      if (rec !== recognition) return;
+      let transcript = "";
+      let isFinal = false;
+      for (let i = 0; i < event.results.length; i++) {
+        transcript += event.results[i][0].transcript;
+        if (event.results[i].isFinal) isFinal = true;
+      }
+      transcript = transcript.trim();
+      if (transcript) {
+        lastHeardText = transcript;
+        evalResult.classList.add("visible");
+        if (isFinal) {
+          gotFinalResult = true;
+          renderFastDiff(getTargetSentence(), transcript);
+        } else {
+          evalResult.innerHTML = `🎙️ 即時聽寫中：<em>"${transcript}"</em>`;
+        }
+      }
     };
 
     rec.onerror = (event) => {
       if (rec !== recognition) return;
       const err = event.error || "";
-      if (err === "aborted" && (recognitionUserStopped || gotResult)) return;
+      if (gotFinalResult) return;
+      if (err === "aborted" && recognitionUserStopped) return;
+      if (err === "no-speech" && lastHeardText) return;
 
       let msg = `⚠️ 辨識中斷（${err}），請再點一次試試看。`;
       if (err === "not-allowed" || err === "service-not-allowed") {
@@ -538,14 +571,25 @@
       state.isRecording = false;
       micBtn.classList.remove("recording");
       updateSpeechPreview();
+
+      // Guarantee grading on mobile when user taps stop after speaking
+      if (!gotFinalResult) {
+        if (lastHeardText) {
+          gotFinalResult = true;
+          renderFastDiff(getTargetSentence(), lastHeardText);
+        } else if (!evalResult.classList.contains("visible")) {
+          evalResult.classList.add("visible");
+          evalResult.innerHTML = "🤫 沒有收到英文聲音，請靠近手機麥克風、唸完再點停止試試看！";
+        }
+      }
     };
 
     state.isRecording = true;
     micBtn.classList.add("recording");
-    micBtn.textContent = "🔴 聆聽中... 請直接唸出英文（點擊停止）";
-    evalResult.classList.remove("visible");
+    micBtn.textContent = "⏹️ 聆聽中... 唸完請點我評分";
+    evalResult.classList.add("visible");
+    evalResult.innerHTML = "🎙️ 正在聆聽... 請直接唸出英文";
 
-    // Must start synchronously inside the click handler to satisfy browser user-gesture policy
     try {
       rec.start();
     } catch (e) {
@@ -893,7 +937,11 @@
   });
 
   micBtn.onclick = () => {
-    if (state.isRecording) { stopAnyRecording(); return; }
+    if (state.isRecording) {
+      if (state.speechMode === "fast") finishFastSpeechGracefully();
+      else stopAnyRecording();
+      return;
+    }
     if (state.speechMode === "fast") startFastSpeechCheck();
     else startAiRecording();
   };
