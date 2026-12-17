@@ -500,8 +500,13 @@
     if (recognition) {
       try { recognition.stop(); } catch (_) {}
     }
-    if (mediaRecorder && mediaRecorder.state === "recording") {
-      try { mediaRecorder.stop(); } catch (_) {}
+    if (wavSession) {
+      const sess = wavSession;
+      wavSession = null;
+      try { sess.processor.disconnect(); } catch (_) {}
+      try { sess.source.disconnect(); } catch (_) {}
+      try { sess.gain.disconnect(); } catch (_) {}
+      try { sess.stream.getTracks().forEach((t) => t.stop()); } catch (_) {}
     }
     updateSpeechPreview();
   }
@@ -681,6 +686,92 @@
     if (card) recordPractice(card, state.practiceTier, "fast", score, `聽到：${spoken}`);
   }
 
+  // --- iOS-proof Web Audio PCM WAV Recorder (replaces flaky iOS MediaRecorder) ---
+  let sharedAudioCtx = null;
+  let wavSession = null;
+
+  function encodeMonoWav(chunks, inputSampleRate, targetSampleRate) {
+    let totalLen = 0;
+    for (let i = 0; i < chunks.length; i++) totalLen += chunks[i].length;
+    const merged = new Float32Array(totalLen);
+    let offset = 0;
+    for (let i = 0; i < chunks.length; i++) {
+      merged.set(chunks[i], offset);
+      offset += chunks[i].length;
+    }
+
+    // Downsample to 16kHz mono for small payload & crisp speech clarity
+    const ratio = inputSampleRate / targetSampleRate;
+    const outLen = Math.max(1, Math.round(merged.length / ratio));
+    const samples = new Int16Array(outLen);
+    for (let i = 0; i < outLen; i++) {
+      const idx = Math.min(merged.length - 1, Math.floor(i * ratio));
+      const s = Math.max(-1, Math.min(1, merged[idx]));
+      samples[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+    }
+
+    const buf = new ArrayBuffer(44 + samples.length * 2);
+    const view = new DataView(buf);
+    const writeStr = (pos, str) => { for (let i = 0; i < str.length; i++) view.setUint8(pos + i, str.charCodeAt(i)); };
+
+    writeStr(0, "RIFF");
+    view.setUint32(4, 36 + samples.length * 2, true);
+    writeStr(8, "WAVE");
+    writeStr(12, "fmt ");
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true); // PCM
+    view.setUint16(22, 1, true); // Mono
+    view.setUint32(24, targetSampleRate, true);
+    view.setUint32(28, targetSampleRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeStr(36, "data");
+    view.setUint32(40, samples.length * 2, true);
+
+    let p = 44;
+    for (let i = 0; i < samples.length; i++, p += 2) {
+      view.setInt16(p, samples[i], true);
+    }
+    return new Blob([buf], { type: "audio/wav" });
+  }
+
+  async function stopWavAndEvaluate() {
+    if (!wavSession) return;
+    const sess = wavSession;
+    wavSession = null;
+    if (recordTimer) { clearInterval(recordTimer); recordTimer = null; }
+    state.isRecording = false;
+    micBtn.classList.remove("recording");
+
+    try { sess.processor.disconnect(); } catch (_) {}
+    try { sess.source.disconnect(); } catch (_) {}
+    try { sess.gain.disconnect(); } catch (_) {}
+    try { sess.stream.getTracks().forEach((t) => t.stop()); } catch (_) {}
+
+    if (!sess.chunks.length) {
+      micBtn.disabled = false;
+      updateSpeechPreview();
+      evalResult.classList.add("visible");
+      evalResult.innerHTML = "🤫 沒有收到麥克風聲音，請靠近手機麥克風再試一次！";
+      return;
+    }
+
+    const blob = encodeMonoWav(sess.chunks, sess.sampleRate, 16000);
+    if (blob.size < 2000) {
+      micBtn.disabled = false;
+      updateSpeechPreview();
+      evalResult.classList.add("visible");
+      evalResult.innerHTML = "🤫 錄音時間太短，請說完完整句子再點停止！";
+      return;
+    }
+
+    micBtn.disabled = true;
+    micBtn.textContent = "⏳ AI 考官評分中...";
+    await evaluateWithGemini(blob, "audio/wav", sess.localKey);
+    micBtn.disabled = false;
+    updateSpeechPreview();
+  }
+
   async function startAiRecording() {
     const localKey = (localStorage.getItem(STORAGE_APIKEY) || "").trim();
     if (!GAS_URL && !localKey) {
@@ -697,74 +788,74 @@
     teardownRecognition(true);
     if (recordTimer) { clearInterval(recordTimer); recordTimer = null; }
 
+    // Create / resume AudioContext synchronously inside user click for iOS Safari
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!sharedAudioCtx) sharedAudioCtx = new AudioCtx();
+    if (sharedAudioCtx.state === "suspended") {
+      try { await sharedAudioCtx.resume(); } catch (_) {}
+    }
+
+    evalResult.classList.add("visible");
+    evalResult.innerHTML = "🎙️ 正在啟動麥克風...";
+
     let stream = null;
     try {
-      // Request a fresh mic stream every recording so iOS Safari / Android Chrome never get a muted/dead 2nd track
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const preferredMimes = ["audio/mp4", "audio/webm;codecs=opus", "audio/webm", "audio/ogg"];
-      const mimeType = (typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported)
-        ? (preferredMimes.find((m) => MediaRecorder.isTypeSupported(m)) || "")
-        : "";
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+      });
 
-      audioChunks = [];
-      const rec = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
-      mediaRecorder = rec;
+      const source = sharedAudioCtx.createMediaStreamSource(stream);
+      const processor = sharedAudioCtx.createScriptProcessor(4096, 1, 1);
+      const gain = sharedAudioCtx.createGain();
+      gain.gain.value = 0; // silent monitor so iOS keeps processing without echo
 
-      rec.ondataavailable = (e) => {
-        if (e.data && e.data.size > 0) audioChunks.push(e.data);
-      };
+      const chunks = [];
+      let peakLevel = 0;
 
-      rec.onerror = (e) => {
-        if (stream) stream.getTracks().forEach((t) => t.stop());
-        mediaRecorder = null;
-        state.isRecording = false;
-        micBtn.classList.remove("recording");
-        micBtn.disabled = false;
-        updateSpeechPreview();
-        evalResult.classList.add("visible");
-        evalResult.innerHTML = `⚠️ 錄音發生錯誤：${(e && e.error && e.error.message) || "請再點一次重試"}`;
-      };
-
-      rec.onstop = async () => {
-        if (stream) stream.getTracks().forEach((t) => t.stop());
-        if (recordTimer) { clearInterval(recordTimer); recordTimer = null; }
-        mediaRecorder = null;
-        state.isRecording = false;
-        micBtn.classList.remove("recording");
-
-        const rawMime = (rec.mimeType || mimeType || "audio/webm").split(";")[0];
-        const blob = new Blob(audioChunks, { type: rawMime });
-        if (blob.size < 300) {
-          micBtn.disabled = false;
-          updateSpeechPreview();
-          evalResult.classList.add("visible");
-          evalResult.innerHTML = "🤫 錄音太短或沒有收到聲音，請說完完整句子再點停止！";
-          return;
+      processor.onaudioprocess = (e) => {
+        if (!wavSession) return;
+        const input = e.inputBuffer.getChannelData(0);
+        chunks.push(new Float32Array(input));
+        let max = 0;
+        for (let i = 0; i < input.length; i += 16) {
+          const v = Math.abs(input[i]);
+          if (v > max) max = v;
         }
-        micBtn.disabled = true;
-        micBtn.textContent = "⏳ AI 考官評分中...";
-        await evaluateWithGemini(blob, rawMime, localKey);
-        micBtn.disabled = false;
-        updateSpeechPreview();
+        peakLevel = max;
       };
 
-      // On iOS Safari, avoid timeslice (start() with no arg) so MP4 moov header is valid every time
-      if (IS_IOS) rec.start();
-      else rec.start(250);
+      source.connect(processor);
+      processor.connect(gain);
+      gain.connect(sharedAudioCtx.destination);
+
+      wavSession = {
+        stream,
+        source,
+        processor,
+        gain,
+        chunks,
+        sampleRate: sharedAudioCtx.sampleRate || 44100,
+        localKey
+      };
+
       state.isRecording = true;
       recordSeconds = 0;
       micBtn.classList.add("recording");
-      micBtn.textContent = "⏹️ 錄音中 (0s) — 唸完請點我停止並評分";
-      evalResult.classList.remove("visible");
+      micBtn.textContent = "⏹️ 錄音中 (0s) — 唸完請點我評分";
+      evalResult.innerHTML = "🎙️ 收音中... 請唸出英文";
 
+      let ticks = 0;
       recordTimer = setInterval(() => {
-        recordSeconds++;
-        micBtn.textContent = `⏹️ 錄音中 (${recordSeconds}s) — 唸完請點我停止並評分`;
-        if (recordSeconds >= 12) stopAnyRecording();
-      }, 1000);
+        ticks++;
+        const sec = Math.floor(ticks / 2);
+        const bars = "▮".repeat(Math.min(8, Math.max(1, Math.round(peakLevel * 28))));
+        micBtn.textContent = `⏹️ 錄音中 (${sec}s) — 唸完請點我評分`;
+        evalResult.innerHTML = `🎙️ 收音中（音量：${bars}）請唸完後點擊上方停止`;
+        if (sec >= 12) stopWavAndEvaluate();
+      }, 500);
     } catch (err) {
       if (stream) stream.getTracks().forEach((t) => t.stop());
-      mediaRecorder = null;
+      wavSession = null;
       state.isRecording = false;
       micBtn.classList.remove("recording");
       micBtn.disabled = false;
@@ -1011,7 +1102,7 @@
   micBtn.onclick = () => {
     if (state.isRecording) {
       if (state.speechMode === "fast") finishFastSpeechGracefully();
-      else stopAnyRecording();
+      else stopWavAndEvaluate();
       return;
     }
     if (state.speechMode === "fast") startFastSpeechCheck();
