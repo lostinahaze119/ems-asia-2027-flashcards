@@ -459,6 +459,7 @@
   }
 
   let recognitionUserStopped = false;
+  let cachedMicStream = null;
 
   function teardownRecognition(abortIt) {
     if (!recognition) return;
@@ -485,7 +486,7 @@
     updateSpeechPreview();
   }
 
-  function startFastSpeechCheck(isRetry) {
+  function startFastSpeechCheck() {
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRec) {
       evalResult.classList.add("visible");
@@ -497,76 +498,64 @@
     teardownRecognition(true);
     recognitionUserStopped = false;
 
+    const rec = new SpeechRec();
+    recognition = rec;
+    rec.lang = "en-US";
+    rec.continuous = false;
+    rec.interimResults = false;
+    rec.maxAlternatives = 1;
+
+    let gotResult = false;
+
+    rec.onresult = (event) => {
+      gotResult = true;
+      const spoken = event.results[0][0].transcript || "";
+      renderFastDiff(getTargetSentence(), spoken);
+    };
+
+    rec.onerror = (event) => {
+      if (rec !== recognition) return;
+      const err = event.error || "";
+      if (err === "aborted" && (recognitionUserStopped || gotResult)) return;
+
+      let msg = `⚠️ 辨識中斷（${err}），請再點一次試試看。`;
+      if (err === "not-allowed" || err === "service-not-allowed") {
+        msg = "⚠️ 麥克風權限被拒絕，請至瀏覽器網址列允許麥克風權限後再試。";
+      } else if (err === "no-speech") {
+        msg = "🤫 剛才沒有偵測到聲音，請靠近麥克風再唸一次！";
+      } else if (err === "network") {
+        msg = "📡 瀏覽器語音辨識連線不穩，建議切換「🤖 AI 考官精評」。";
+      } else if (err === "aborted") {
+        msg = "🔄 麥克風剛切換完畢，請再點一次即可開始！";
+      }
+      evalResult.classList.add("visible");
+      evalResult.innerHTML = msg;
+    };
+
+    rec.onend = () => {
+      if (rec !== recognition) return;
+      recognition = null;
+      state.isRecording = false;
+      micBtn.classList.remove("recording");
+      updateSpeechPreview();
+    };
+
     state.isRecording = true;
     micBtn.classList.add("recording");
     micBtn.textContent = "🔴 聆聽中... 請直接唸出英文（點擊停止）";
-    if (!isRetry) evalResult.classList.remove("visible");
+    evalResult.classList.remove("visible");
 
-    // Small 180ms delay lets mobile/browser audio session release cleanly after WAV playback or prior run
-    setTimeout(() => {
-      if (recognitionUserStopped) return;
-      const rec = new SpeechRec();
-      recognition = rec;
-      rec.lang = "en-US";
-      rec.continuous = false;
-      rec.interimResults = false;
-      rec.maxAlternatives = 1;
-
-      let gotResult = false;
-      const startedAt = Date.now();
-
-      rec.onresult = (event) => {
-        gotResult = true;
-        const spoken = event.results[0][0].transcript || "";
-        renderFastDiff(getTargetSentence(), spoken);
-      };
-
-      rec.onerror = (event) => {
-        if (rec !== recognition) return;
-        const err = event.error || "";
-        // Ignore aborted if user clicked stop or we already got a valid transcript
-        if (err === "aborted" && (recognitionUserStopped || gotResult)) return;
-
-        // Auto-retry once silently if browser aborted immediately during audio-session handoff
-        if (err === "aborted" && !isRetry && Date.now() - startedAt < 1200) {
-          teardownRecognition(true);
-          setTimeout(() => startFastSpeechCheck(true), 260);
-          return;
-        }
-
-        let msg = `⚠️ 辨識中斷（${err}），請再點一次試試看。`;
-        if (err === "not-allowed" || err === "service-not-allowed") {
-          msg = "⚠️ 麥克風權限被拒絕，請至瀏覽器網址列允許麥克風權限後再試。";
-        } else if (err === "no-speech") {
-          msg = "🤫 剛才沒有偵測到聲音，請靠近麥克風再唸一次！";
-        } else if (err === "network") {
-          msg = "📡 瀏覽器語音辨識連線不穩，請確認網路或改用「🤖 AI 考官精評」。";
-        } else if (err === "aborted") {
-          msg = "🔄 麥克風剛切換完畢，請再點一次按鈕開始跟讀即可！";
-        }
-        evalResult.classList.add("visible");
-        evalResult.innerHTML = msg;
-      };
-
-      rec.onend = () => {
-        if (rec !== recognition) return;
-        recognition = null;
-        state.isRecording = false;
-        micBtn.classList.remove("recording");
-        updateSpeechPreview();
-      };
-
-      try {
-        rec.start();
-      } catch (e) {
-        recognition = null;
-        state.isRecording = false;
-        micBtn.classList.remove("recording");
-        updateSpeechPreview();
-        evalResult.classList.add("visible");
-        evalResult.innerHTML = "🔄 語音引擎剛結束上一輪，請再點一次即可開始！";
-      }
-    }, 180);
+    // Must start synchronously inside the click handler to satisfy browser user-gesture policy
+    try {
+      rec.start();
+    } catch (e) {
+      recognition = null;
+      state.isRecording = false;
+      micBtn.classList.remove("recording");
+      updateSpeechPreview();
+      evalResult.classList.add("visible");
+      evalResult.innerHTML = "🔄 語音引擎剛結束上一輪，請再點一次即可開始！";
+    }
   }
 
   function normalizeWords(str) {
@@ -601,6 +590,14 @@
     if (card) recordPractice(card, state.practiceTier, "fast", score, `聽到：${spoken}`);
   }
 
+  async function getMicStream() {
+    if (cachedMicStream && cachedMicStream.active && cachedMicStream.getAudioTracks().some((t) => t.readyState === "live")) {
+      return cachedMicStream;
+    }
+    cachedMicStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    return cachedMicStream;
+  }
+
   async function startAiRecording() {
     const localKey = (localStorage.getItem(STORAGE_APIKEY) || "").trim();
     if (!GAS_URL && !localKey) {
@@ -609,13 +606,13 @@
     }
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       evalResult.classList.add("visible");
-      evalResult.innerHTML = "⚠️ 無法存取麥克風（請透過 HTTPS 網址或 localhost 開啟並允許權限）。";
+      evalResult.innerHTML = "⚠️ 無法存取麥克風（請透過 HTTPS 網址開啟並允許權限）。";
       return;
     }
 
     stopAudio();
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await getMicStream();
       const mimeType = MediaRecorder.isTypeSupported("audio/webm")
         ? "audio/webm"
         : MediaRecorder.isTypeSupported("audio/mp4")
@@ -625,13 +622,17 @@
       mediaRecorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
       mediaRecorder.ondataavailable = (e) => { if (e.data && e.data.size > 0) audioChunks.push(e.data); };
       mediaRecorder.onstop = async () => {
-        stream.getTracks().forEach((t) => t.stop());
         const rawMime = (mediaRecorder.mimeType || "audio/webm").split(";")[0];
         const blob = new Blob(audioChunks, { type: rawMime });
+        if (blob.size < 400) {
+          evalResult.classList.add("visible");
+          evalResult.innerHTML = "🤫 錄音太短或沒有收到聲音，請按住說完完整句子再停止！";
+          return;
+        }
         await evaluateWithGemini(blob, rawMime, localKey);
       };
 
-      mediaRecorder.start();
+      mediaRecorder.start(250);
       state.isRecording = true;
       recordSeconds = 0;
       micBtn.classList.add("recording");
@@ -644,6 +645,7 @@
         if (recordSeconds >= 12) stopAnyRecording();
       }, 1000);
     } catch (err) {
+      cachedMicStream = null;
       evalResult.classList.add("visible");
       evalResult.innerHTML = `⚠️ 麥克風啟動失敗：${err.message}`;
     }

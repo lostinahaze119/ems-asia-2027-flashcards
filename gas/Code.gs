@@ -260,44 +260,52 @@ function handleAiEvaluate_(body) {
   const audioBase64 = String(body.audioBase64 || "");
   const mimeType = String(body.mimeType || "audio/webm");
 
-  const resp = UrlFetchApp.fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
-    method: "post",
-    contentType: "application/json",
-    headers: { "x-goog-api-key": apiKey },
-    muteHttpExceptions: true,
-    payload: JSON.stringify({
-      model: "gemini-4-hydrogen",
-      input: [
-        { type: "text", text: prompt },
-        { type: "audio", data: audioBase64, mime_type: mimeType }
-      ]
-    })
-  });
+  // Auto-fallback across models when Google experiences transient 503 high demand
+  const models = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"];
+  let lastError = "";
 
-  const code = resp.getResponseCode();
-  const text = resp.getContentText();
-  if (code < 200 || code >= 300) {
-    return jsonOut_({ ok: false, error: "Gemini HTTP " + code + ": " + text.slice(0, 180) });
-  }
+  for (let i = 0; i < models.length; i++) {
+    const model = models[i];
+    const resp = UrlFetchApp.fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
+      method: "post",
+      contentType: "application/json",
+      headers: { "x-goog-api-key": apiKey },
+      muteHttpExceptions: true,
+      payload: JSON.stringify({
+        model: model,
+        input: [
+          { type: "text", text: prompt },
+          { type: "audio", data: audioBase64, mime_type: mimeType }
+        ]
+      })
+    });
 
-  const data = JSON.parse(text);
-  let reply = "";
-  (data.steps || []).forEach((step) => {
-    if (step.type === "model_output") {
-      (step.content || []).forEach((item) => {
-        if (item.type === "text" && item.text) reply += item.text;
+    const code = resp.getResponseCode();
+    const text = resp.getContentText();
+    if (code >= 200 && code < 300) {
+      const data = JSON.parse(text);
+      let reply = "";
+      (data.steps || []).forEach((step) => {
+        if (step.type === "model_output") {
+          (step.content || []).forEach((item) => {
+            if (item.type === "text" && item.text) reply += item.text;
+          });
+        }
       });
-    }
-  });
-  if (!reply && data.output_text) reply = data.output_text;
+      if (!reply && data.output_text) reply = data.output_text;
 
-  // Try to extract numeric 0-100 score from reply for dashboard stats
-  let parsedScore = 0;
-  const m = reply.match(/(\d{1,3})\s*分/);
-  if (m) {
-    const n = parseInt(m[1], 10);
-    if (n >= 0 && n <= 100) parsedScore = n;
+      let parsedScore = 0;
+      const m = reply.match(/(\d{1,3})\s*分/);
+      if (m) {
+        const n = parseInt(m[1], 10);
+        if (n >= 0 && n <= 100) parsedScore = n;
+      }
+      return jsonOut_({ ok: true, reply, score: parsedScore, modelUsed: model });
+    }
+
+    lastError = model + " HTTP " + code + ": " + text.slice(0, 140);
+    if (code !== 503 && code !== 429 && code !== 500) break;
   }
 
-  return jsonOut_({ ok: true, reply, score: parsedScore });
+  return jsonOut_({ ok: false, error: "AI 考官目前繁忙，請稍後再試（" + lastError + "）" });
 }
