@@ -459,14 +459,14 @@
   }
 
   let recognitionUserStopped = false;
+  let sharedRecognition = null;
+  const IS_IOS = /iP(hone|ad|od)/i.test(navigator.userAgent || "") ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 
   function teardownRecognition(abortIt) {
     if (!recognition) return;
     const old = recognition;
     recognition = null;
-    old.onresult = null;
-    old.onerror = null;
-    old.onend = null;
     try {
       if (abortIt) old.abort();
       else old.stop();
@@ -478,7 +478,9 @@
     state.isRecording = false;
     micBtn.classList.remove("recording");
     if (recordTimer) { clearInterval(recordTimer); recordTimer = null; }
-    teardownRecognition(true);
+    if (recognition) {
+      try { recognition.stop(); } catch (_) {}
+    }
     if (mediaRecorder && mediaRecorder.state === "recording") {
       try { mediaRecorder.stop(); } catch (_) {}
     }
@@ -502,10 +504,9 @@
       stopAnyRecording();
       return;
     }
-    // Safety net: if mobile browser never fires onend after stop(), finalize within 1.5s
     setTimeout(() => {
-      if (recognition === activeRec) {
-        teardownRecognition(true);
+      if (state.isRecording && recognition === activeRec) {
+        recognition = null;
         state.isRecording = false;
         micBtn.classList.remove("recording");
         updateSpeechPreview();
@@ -516,9 +517,9 @@
           } else {
             evalResult.classList.add("visible");
             evalResult.innerHTML = `
-              🤫 <strong>手機內建語音辨識沒有收到英文文字</strong><br />
-              （iPhone/部分手機瀏覽器若未開啟聽寫功能常會收不到字）。<br />
-              👉 建議直接點上方切換 <strong>「🤖 AI 考官精評」</strong>，直接錄音由 Gemini 聽最準！
+              🤫 <strong>iPhone Safari 內建聽寫沒有回傳文字</strong><br />
+              （這是 iOS Safari 內建語音引擎的已知限制）。<br />
+              👉 強烈建議點上方 <strong>「🤖 AI 考官精評」</strong>，直接錄音交給 Gemini 評分，連續測 50 次都不會卡！
             `;
           }
         }
@@ -530,17 +531,18 @@
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRec) {
       evalResult.classList.add("visible");
-      evalResult.innerHTML = `<strong>⚠️ 此瀏覽器不支援免費即時語音辨識</strong><br />建議改用 Chrome / Safari 開啟，或切換上方 <strong>「🤖 AI 考官精評」</strong>！`;
+      evalResult.innerHTML = `<strong>⚠️ 此瀏覽器不支援免費即時語音辨識</strong><br />請切換上方 <strong>「🤖 AI 考官精評」</strong>！`;
       return;
     }
 
     stopAudio();
-    teardownRecognition(true);
     recognitionUserStopped = false;
     fastLastHeard = "";
     fastGotFinal = false;
 
-    const rec = new SpeechRec();
+    // On iOS Safari, reusing ONE single SpeechRecognition instance (without calling abort() beforehand)
+    // avoids the infamous WebKit bug where the 2nd instance goes deaf.
+    const rec = IS_IOS ? (sharedRecognition || (sharedRecognition = new SpeechRec())) : new SpeechRec();
     recognition = rec;
     rec.lang = "en-US";
     rec.continuous = false;
@@ -577,9 +579,9 @@
 
       let msg = `⚠️ 辨識中斷（${err}），請再點一次試試看。`;
       if (err === "not-allowed" || err === "service-not-allowed") {
-        msg = "⚠️ 麥克風權限被拒絕，請至瀏覽器網址列允許麥克風權限後再試。";
+        msg = "⚠️ 麥克風權限被拒絕，請至 Safari 網址列左側「網站設定 → 麥克風 → 允許」。";
       } else if (err === "no-speech") {
-        msg = "🤫 剛才沒有偵測到聲音，請靠近麥克風再唸一次！";
+        msg = "🤫 沒有偵測到聲音，請靠近麥克風再唸一次（或改用「🤖 AI 考官精評」更穩）！";
       } else if (err === "network") {
         msg = "📡 瀏覽器語音辨識連線不穩，建議切換「🤖 AI 考官精評」。";
       } else if (err === "aborted") {
@@ -604,7 +606,7 @@
           evalResult.classList.add("visible");
           evalResult.innerHTML = `
             🤫 <strong>沒有收到英文聲音</strong><br />
-            請確認手機有開麥克風並靠近講話，或改用上方 <strong>「🤖 AI 考官精評」</strong>（所有手機都穩）！
+            iPhone Safari 內建聽寫偶爾會漏接第二次語音，建議改點上方 <strong>「🤖 AI 考官精評」</strong>（直接錄音給 Gemini 聽，最穩定）！
           `;
         }
       }
@@ -624,7 +626,7 @@
       micBtn.classList.remove("recording");
       updateSpeechPreview();
       evalResult.classList.add("visible");
-      evalResult.innerHTML = "🔄 語音引擎剛結束上一輪，請再點一次即可開始！";
+      evalResult.innerHTML = "🔄 語音引擎剛結束上一輪，請等 1 秒再點一次即可！";
     }
   }
 
@@ -727,7 +729,9 @@
         updateSpeechPreview();
       };
 
-      rec.start(250);
+      // On iOS Safari, avoid timeslice (start() with no arg) so MP4 moov header is valid every time
+      if (IS_IOS) rec.start();
+      else rec.start(250);
       state.isRecording = true;
       recordSeconds = 0;
       micBtn.classList.add("recording");
