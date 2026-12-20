@@ -1,10 +1,12 @@
 import base64
+import io
 import json
 import os
 import re
 import time
 import urllib.error
 import urllib.request
+import wave
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -33,8 +35,25 @@ json_text = re.sub(r'([{,]\s*)([A-Za-z_][A-Za-z0-9_]*)\s*:', r'\1"\2":', json_te
 cards = json.loads(json_text)
 
 URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
+GEN_CONTENT_URL_TMPL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 VOICE = "Kore"
-MODELS = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"]
+MODELS = [
+    ("interactions", "gemini-3.8-flash-tts"),
+    ("interactions", "gemini-3.8-flash-lite-tts"),
+    ("generateContent", "gemini-3.1-flash-tts-preview"),
+    ("generateContent", "gemini-2.5-flash-preview-tts"),
+]
+
+def ensure_wav_bytes(raw_bytes: bytes) -> bytes:
+    if raw_bytes[:4] == b"RIFF":
+        return raw_bytes
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(24000)
+        wf.writeframes(raw_bytes)
+    return buf.getvalue()
 
 STYLE_MAP = {
     "對患者": "calm, warm, reassuring female paramedic speaking clearly to a trauma patient",
@@ -59,37 +78,62 @@ for cid, kind, text, out_path, style in tasks:
         continue
 
     while model_idx < len(MODELS):
-        model_name = MODELS[model_idx]
-        payload = {
-            "model": model_name,
-            "input": [
-                {
-                    "type": "user_input",
-                    "content": [
-                        {
-                            "type": "text",
-                            "text": text,
-                            "annotations": [
-                                {
-                                    "type": "speech_metadata",
-                                    "style": style,
-                                }
-                            ],
+        api_mode, model_name = MODELS[model_idx]
+        if api_mode == "interactions":
+            req_url = URL
+            payload = {
+                "model": model_name,
+                "input": [
+                    {
+                        "type": "user_input",
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": text,
+                                "annotations": [
+                                    {
+                                        "type": "speech_metadata",
+                                        "style": style,
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ],
+                "response_format": {"type": "audio"},
+                "generation_config": {
+                    "speech_config": [{"voice": VOICE}],
+                },
+            }
+        else:
+            req_url = GEN_CONTENT_URL_TMPL.format(model=model_name)
+            payload = {
+                "contents": [
+                    {
+                        "parts": [
+                            {
+                                "text": f"Speak as a {style}. Say only the following text verbatim:\n{text}"
+                            }
+                        ]
+                    }
+                ],
+                "generationConfig": {
+                    "responseModalities": ["AUDIO"],
+                    "speechConfig": {
+                        "voiceConfig": {
+                            "prebuiltVoiceConfig": {
+                                "voiceName": VOICE,
+                            }
                         }
-                    ],
-                }
-            ],
-            "response_format": {"type": "audio"},
-            "generation_config": {
-                "speech_config": [{"voice": VOICE}],
-            },
-        }
+                    },
+                },
+            }
 
         done_this = False
         daily_exhausted = False
         for attempt in range(1, 4):
             req = urllib.request.Request(
-                URL,
+                req_url,
                 data=json.dumps(payload).encode("utf-8"),
                 headers={
                     "x-goog-api-key": api_key,
@@ -101,14 +145,21 @@ for cid, kind, text, out_path, style in tasks:
                 with urllib.request.urlopen(req, timeout=60) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
                 audio_b64 = None
-                for step in data.get("steps", []):
-                    if step.get("type") == "model_output":
-                        for item in step.get("content", []):
-                            if item.get("type") == "audio" and item.get("data"):
-                                audio_b64 = item["data"]
+                if api_mode == "interactions":
+                    for step in data.get("steps", []):
+                        if step.get("type") == "model_output":
+                            for item in step.get("content", []):
+                                if item.get("type") == "audio" and item.get("data"):
+                                    audio_b64 = item["data"]
+                else:
+                    for cand in data.get("candidates", []):
+                        for part in cand.get("content", {}).get("parts", []):
+                            inline = part.get("inlineData") or part.get("inline_data")
+                            if inline and inline.get("data"):
+                                audio_b64 = inline["data"]
                 if not audio_b64:
                     raise RuntimeError("Empty audio payload")
-                out_path.write_bytes(base64.b64decode(audio_b64))
+                out_path.write_bytes(ensure_wav_bytes(base64.b64decode(audio_b64)))
                 ok += 1
                 done_this = True
                 print(f"[{skipped+ok}/{len(tasks)}] ({model_name}) OK {out_path.name} ({out_path.stat().st_size}B)", flush=True)
@@ -116,7 +167,8 @@ for cid, kind, text, out_path, style in tasks:
                 break
             except urllib.error.HTTPError as e:
                 body = e.read().decode("utf-8", errors="replace")
-                if e.code == 429 and ("per day" in body.lower() or "perday" in body.lower() or "daily" in body.lower()):
+                body_l = body.lower()
+                if e.code == 429 and ("per day" in body_l or "perday" in body_l or "daily" in body_l or "limit: 0" in body_l):
                     print(f"DAILY_LIMIT on {model_name} at {out_path.name}", flush=True)
                     daily_exhausted = True
                     break
@@ -124,6 +176,10 @@ for cid, kind, text, out_path, style in tasks:
                     wait = 22 * attempt
                     print(f"429 RPM on {model_name} {out_path.name}, sleeping {wait}s...", flush=True)
                     time.sleep(wait)
+                elif e.code in (400, 404):
+                    print(f"HTTP {e.code} on {model_name} ({out_path.name}): {body[:200]}", flush=True)
+                    daily_exhausted = True
+                    break
                 else:
                     print(f"HTTP {e.code} on {out_path.name}: {body[:200]}", flush=True)
                     time.sleep(4)
@@ -136,7 +192,7 @@ for cid, kind, text, out_path, style in tasks:
         if daily_exhausted:
             model_idx += 1
             if model_idx < len(MODELS):
-                print(f"Switching to {MODELS[model_idx]}...", flush=True)
+                print(f"Switching to {MODELS[model_idx][1]}...", flush=True)
                 continue
             else:
                 print(f"ALL_DAILY_QUOTAS_USED. Total now: {skipped+ok}/{len(tasks)}.", flush=True)
